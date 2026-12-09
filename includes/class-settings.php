@@ -16,6 +16,7 @@ class Daily_Bananas_Settings {
 		'prompt'          => "Make a stylish image that is to be used for a blog post. The blog post is part of a category called 'ȘTIRILE ZILEI' (today's news). A good starting point would be a newspaper on a desk, with today's date and a headline of 'ȘTIRILE ZILEI'. Grab search result images for these urls: {urls} --",
 		'ignored_domains' => '',
 		'max_urls'        => '3',
+		'weather_location' => 'Bucharest',
 		'randomize_urls'  => '0',
 		'filename'        => 'stirile_zilei_{date}',
 		'output_format'          => 'png',
@@ -84,6 +85,7 @@ class Daily_Bananas_Settings {
 		self::add_field( 'ignored_domains', 'Ignored Domains', 'render_ignored_domains_field', 'daily_bananas_prompt' );
 		self::add_field( 'max_urls', 'Max URLs in Prompt', 'render_max_urls_field', 'daily_bananas_prompt' );
 		self::add_field( 'randomize_urls', 'Randomize URLs', 'render_randomize_urls_field', 'daily_bananas_prompt' );
+		self::add_field( 'weather_location', 'Weather Location', 'render_weather_location_field', 'daily_bananas_prompt' );
 		self::add_field( 'filename', 'Image Filename', 'render_filename_field', 'daily_bananas_content' );
 		self::add_field( 'output_format', 'Output Format', 'render_output_format_field', 'daily_bananas_content' );
 
@@ -182,7 +184,10 @@ class Daily_Bananas_Settings {
 		$value = self::get( 'prompt' );
 		printf(
 			'<textarea name="%s" rows="8" class="large-text code">%s</textarea>
-			<p class="description">Use <code>{urls}</code> as a placeholder for extracted post links.</p>',
+			<p class="description">Placeholders:<br>
+			<code>{urls}</code> = extracted post links<br>
+			<code>{date}</code> = today\'s date in the site language (e.g. <em>miercuri, 9 decembrie 2026</em>)<br>
+			<code>{weather}</code> = current weather for the Weather Location from wttr.in (e.g. <em>-1°C Senin</em>)</p>',
 			esc_attr( self::OPTION_PREFIX . 'prompt' ),
 			esc_textarea( $value )
 		);
@@ -205,6 +210,16 @@ class Daily_Bananas_Settings {
 			<p class="description">One domain per line. Subdomains are automatically excluded.<br>Example: <code>facebook.com</code> (will also exclude www.facebook.com, m.facebook.com)</p>',
 			esc_attr( self::OPTION_PREFIX . 'ignored_domains' ),
 			esc_textarea( $value )
+		);
+	}
+
+	public static function render_weather_location_field() {
+		$value = self::get( 'weather_location' );
+		printf(
+			'<input type="text" name="%s" value="%s" class="regular-text" />
+			<p class="description">City used for the <code>{weather}</code> placeholder, fetched from <a href="https://wttr.in/" target="_blank" rel="noopener">wttr.in</a> when the image is generated. Weather is only fetched if the prompt contains <code>{weather}</code>. If the lookup fails, the model is asked to find the weather itself.</p>',
+			esc_attr( self::OPTION_PREFIX . 'weather_location' ),
+			esc_attr( $value )
 		);
 	}
 
@@ -308,6 +323,10 @@ class Daily_Bananas_Settings {
 	}
 
 	public static function sanitize_filename( $value ) {
+		return sanitize_text_field( $value );
+	}
+
+	public static function sanitize_weather_location( $value ) {
 		return sanitize_text_field( $value );
 	}
 

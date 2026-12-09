@@ -64,7 +64,8 @@ class Daily_Bananas_Image_Generator {
 
 		// Build prompt
 		$prompt_template = Daily_Bananas_Settings::get( 'prompt' );
-		$prompt          = str_replace( '{urls}', implode( ', ', $selected_urls ), $prompt_template );
+		$prompt_vars     = self::get_prompt_vars( $prompt_template );
+		$prompt          = self::build_prompt( $prompt_template, $selected_urls, $prompt_vars );
 		Daily_Bananas_Logger::log( 'Prompt built (' . strlen( $prompt ) . ' chars): ' . substr( $prompt, 0, 200 ) . '...' );
 
 		// Call Gemini API
@@ -81,7 +82,7 @@ class Daily_Bananas_Image_Generator {
 			$selected_urls  = ( $max_urls > 0 && count( $all_urls ) > $max_urls )
 				? array_slice( $all_urls, 0, $max_urls )
 				: $all_urls;
-			$retry_prompt = str_replace( '{urls}', implode( ', ', $selected_urls ), $prompt_template );
+			$retry_prompt = self::build_prompt( $prompt_template, $selected_urls, $prompt_vars );
 
 			if ( $retry === $max_retries ) {
 				$suffix = Daily_Bananas_Settings::get( 'fallback_prompt_suffix' );
@@ -335,6 +336,39 @@ class Daily_Bananas_Image_Generator {
 		}
 
 		return new WP_Error( 'convert_no_library', "No library available to convert to {$target_format}" );
+	}
+
+	/**
+	 * Resolve the prompt placeholders that stay fixed across retries.
+	 *
+	 * Weather is fetched only when the template uses {weather}. If the fetch fails,
+	 * the placeholder asks the model to look the weather up itself instead.
+	 *
+	 * @return array<string, string> Placeholder => value.
+	 */
+	private static function get_prompt_vars( string $template ): array {
+		$vars = [
+			'{date}' => wp_date( 'l, j F Y' ),
+		];
+
+		if ( false !== strpos( $template, '{weather}' ) ) {
+			$location = Daily_Bananas_Settings::get( 'weather_location' );
+			$weather  = Daily_Bananas_Weather::get_summary( $location );
+			if ( '' !== $weather ) {
+				$vars['{weather}'] = $weather;
+			} else {
+				$vars['{weather}'] = '' !== trim( $location ) ? "the current weather in {$location}" : "today's weather";
+			}
+		}
+
+		return $vars;
+	}
+
+	/**
+	 * Fill the prompt template with URLs and the fixed placeholders.
+	 */
+	private static function build_prompt( string $template, array $urls, array $vars ): string {
+		return strtr( $template, [ '{urls}' => implode( ', ', $urls ) ] + $vars );
 	}
 
 	/**

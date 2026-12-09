@@ -10,6 +10,7 @@ includes/
   class-logger.php                     Debug logging to wp-content/uploads/daily-bananas-debug.log
   class-settings.php                   WP Settings API page at Settings > Daily Bananas
   class-link-extractor.php             DOMDocument-based URL extraction from post HTML
+  class-weather.php                    wttr.in current-weather lookup for the {weather} placeholder
   class-image-generator.php            Gemini REST API call + WP media library upload
   class-cron-handler.php               transition_post_status hook + WP-Cron async callback
 ```
@@ -22,7 +23,7 @@ Load order matters: logger must be loaded before settings (settings references l
 2. `Cron_Handler::on_post_published()` checks guards: new_status=publish, old_status!=publish, correct category, API key present
 3. Schedules `daily_bananas_generate` WP-Cron event + calls `spawn_cron()`
 4. Cron runs `Cron_Handler::run()` in a separate PHP process (non-blocking)
-5. `Image_Generator::generate_image()` extracts links, builds prompt, calls Gemini API (120s timeout), uploads result to media library, sets as featured image
+5. `Image_Generator::generate_image()` extracts links, builds prompt (fills `{urls}`, `{date}`, `{weather}`), calls Gemini API (120s timeout), uploads result to media library, sets as featured image
 
 ## Key Conventions
 
@@ -48,10 +49,11 @@ Load order matters: logger must be loaded before settings (settings references l
 | `daily_bananas_model` | `gemini-3-pro-image-preview` | Model ID |
 | `daily_bananas_category` | `stirile-zilei` | WP category slug (dropdown in UI) |
 | `daily_bananas_aspect_ratio` | `16:9` | Image aspect ratio |
-| `daily_bananas_prompt` | *(long string)* | `{urls}` placeholder for links |
+| `daily_bananas_prompt` | *(long string)* | `{urls}` links, `{date}` localized date, `{weather}` wttr.in summary |
 | `daily_bananas_ignored_domains` | `''` | Newline-separated, subdomain-aware |
 | `daily_bananas_max_urls` | `3` | Max URLs injected into prompt |
 | `daily_bananas_randomize_urls` | `0` | Shuffle URLs before selecting first N |
+| `daily_bananas_weather_location` | `Bucharest` | wttr.in city for `{weather}`; only fetched if prompt uses it |
 | `daily_bananas_filename` | `stirile_zilei_{date}` | `{date}`, `{post_id}`, `{timestamp}` placeholders |
 | `daily_bananas_debug` | `1` | Enables debug log file |
 
@@ -62,6 +64,12 @@ Load order matters: logger must be loaded before settings (settings references l
 3. Add `render_{key}_field()` static method
 4. Add `sanitize_{key}()` static method
 5. The `add_field()` helper auto-wires `register_setting()` + `add_settings_field()` using the key
+
+## Weather (wttr.in)
+
+- `GET https://wttr.in/{location}?format=%t %C&lang={site locale}&m`, 5s timeout, returns e.g. `-1°C Senin`
+- wttr.in can answer HTTP 200 with an error text (unknown location, out of queries): responses without `°C` or longer than 80 chars are rejected
+- On failure `{weather}` becomes "the current weather in {location}" so Gemini looks it up via search grounding; generation never stops on weather
 
 ## Debugging
 
