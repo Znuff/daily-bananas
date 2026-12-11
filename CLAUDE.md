@@ -12,15 +12,15 @@ includes/
   class-link-extractor.php             DOMDocument-based URL extraction from post HTML
   class-weather.php                    wttr.in current-weather lookup for the {weather} placeholder
   class-image-generator.php            Gemini REST API call + WP media library upload
-  class-cron-handler.php               transition_post_status hook + WP-Cron async callback
+  class-cron-handler.php               wp_after_insert_post hook + WP-Cron async callback
 ```
 
 Load order matters: logger must be loaded before settings (settings references logger in render). All classes use static methods, no instantiation.
 
 ## How It Works
 
-1. `transition_post_status` hook fires on publish
-2. `Cron_Handler::on_post_published()` checks guards: new_status=publish, old_status!=publish, correct category, API key present
+1. `wp_after_insert_post` hook fires after the post and its terms are saved (`transition_post_status` is not used: in the block editor it fires before categories are written)
+2. `Cron_Handler::on_post_saved()` triggers when the post is in the configured category and either newly published (old status != publish) or already published and just moved into the category with no `_daily_bananas_status` yet (previous category membership is captured in `pre_post_update`); API key must be present
 3. Schedules `daily_bananas_generate` WP-Cron event + calls `spawn_cron()`
 4. Cron runs `Cron_Handler::run()` in a separate PHP process (non-blocking)
 5. `Image_Generator::generate_image()` extracts links, builds prompt (fills `{urls}`, `{date}`, `{weather}`), calls Gemini API (120s timeout), uploads result to media library, sets as featured image
@@ -76,13 +76,13 @@ Load order matters: logger must be loaded before settings (settings references l
 - Enable debug checkbox in Settings > Daily Bananas
 - Log file: `wp-content/uploads/daily-bananas-debug.log`
 - Log viewer + clear button at bottom of settings page
-- Every guard condition in `on_post_published()` logs why it skipped
+- Every guard condition in `on_post_saved()` logs why it skipped
 - API calls log request URL, body, response status, timing, and part structure
 - To re-trigger generation for a post: delete its `_daily_bananas_status` post meta
 
 ## Common Issues
 
-- **Nothing happens on publish**: Check debug log. Most likely: wrong category selected, post was already published (edit = publish->publish transition, skipped), or no API key
+- **Nothing happens on publish**: Check debug log. Most likely: wrong category selected, post was already published and was already in the category (plain edits are skipped; use the meta box button), or no API key
 - **Cron never fires**: WP-Cron requires working loopback HTTP. Check if `DISABLE_WP_CRON` is set. Some hosts block loopback requests
 - **API timeout**: Gemini image generation can take 10-60s. Plugin uses 120s timeout. Host `max_execution_time` must be >= 120
 - **Duplicate execution guard**: Cron checks for both `processing` and `generated` status to prevent double runs. If status is stuck on `processing`, delete the `_daily_bananas_status` meta to allow retry

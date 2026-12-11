@@ -9,37 +9,71 @@ class Daily_Bananas_Cron_Handler {
 	const CRON_HOOK  = 'daily_bananas_generate';
 	const MAX_RETRIES = 3;
 
+	/**
+	 * Whether each post being saved in this request was in the configured
+	 * category before the save, keyed by post ID. Filled by pre_post_update.
+	 *
+	 * @var array<int, bool>
+	 */
+	private static $was_in_category = [];
+
 	public static function init() {
-		add_action( 'transition_post_status', [ __CLASS__, 'on_post_published' ], 10, 3 );
+		add_action( 'pre_post_update', [ __CLASS__, 'remember_category' ], 10, 1 );
+		add_action( 'wp_after_insert_post', [ __CLASS__, 'on_post_saved' ], 10, 4 );
 		add_action( self::CRON_HOOK, [ __CLASS__, 'run' ], 10, 1 );
 		add_action( 'add_meta_boxes', [ __CLASS__, 'register_meta_box' ] );
 		add_action( 'admin_post_daily_bananas_regenerate', [ __CLASS__, 'handle_regenerate' ] );
 	}
 
 	/**
-	 * Fires when a post status transitions. Schedules image generation
-	 * for posts newly published in the configured category.
+	 * Record whether an existing post is in the configured category before
+	 * it is updated, so on_post_saved() can tell if the category was just added.
 	 */
-	public static function on_post_published( string $new_status, string $old_status, WP_Post $post ): void {
-		// Only on transition TO publish (not re-saves of already published posts)
-		if ( 'publish' !== $new_status || 'publish' === $old_status ) {
+	public static function remember_category( int $post_id ): void {
+		self::$was_in_category[ $post_id ] = self::in_configured_category( $post_id );
+	}
+
+	/**
+	 * Fires after a post and its terms are saved (unlike transition_post_status,
+	 * which in the block editor fires before categories are written).
+	 *
+	 * Schedules image generation when a post in the configured category is
+	 * newly published, or when an already published post is moved into it
+	 * and has no generated image yet.
+	 */
+	public static function on_post_saved( int $post_id, WP_Post $post, bool $update, ?WP_Post $post_before ): void {
+		if ( 'publish' !== $post->post_status || 'post' !== $post->post_type ) {
 			return;
 		}
 
-		// Only for standard posts
-		if ( 'post' !== $post->post_type ) {
-			return;
+		$old_status = $post_before ? $post_before->post_status : 'new';
+
+		if ( 'publish' === $old_status ) {
+			// Edit of a published post: only act if the category was just added.
+			// Unknown previous state (no pre_post_update) counts as "already in".
+			$was_in = self::$was_in_category[ $post_id ] ?? true;
+			if ( $was_in || ! self::in_configured_category( $post_id ) ) {
+				return;
+			}
+
+			$status = get_post_meta( $post_id, '_daily_bananas_status', true );
+			if ( ! empty( $status ) ) {
+				Daily_Bananas_Logger::log( "SKIPPED post {$post_id}: moved into category but status is already '{$status}'" );
+				return;
+			}
+
+			Daily_Bananas_Logger::log( "Post {$post_id} (already published) was moved into the configured category" );
 		}
 
 		Daily_Bananas_Logger::log(
-			"transition_post_status fired: post={$post->ID}, type={$post->post_type}, " .
-			"old_status={$old_status}, new_status={$new_status}, title=\"{$post->post_title}\""
+			"wp_after_insert_post: post={$post_id}, old_status={$old_status}, " .
+			"new_status={$post->post_status}, title=\"{$post->post_title}\""
 		);
 
 		// Check if post belongs to the configured category
 		$category_slug = Daily_Bananas_Settings::get( 'category' );
-		$has_term      = has_term( $category_slug, 'category', $post->ID );
-		$post_cats     = wp_get_post_categories( $post->ID, [ 'fields' => 'all' ] );
+		$has_term      = self::in_configured_category( $post_id );
+		$post_cats     = wp_get_post_categories( $post_id, [ 'fields' => 'all' ] );
 		$cat_slugs     = is_array( $post_cats ) ? wp_list_pluck( $post_cats, 'slug' ) : [];
 
 		Daily_Bananas_Logger::log(
@@ -48,8 +82,8 @@ class Daily_Bananas_Cron_Handler {
 			"has_term() = " . ( $has_term ? 'true' : 'false' )
 		);
 
-		if ( empty( $category_slug ) || ! $has_term ) {
-			Daily_Bananas_Logger::log( "SKIPPED post {$post->ID}: not in category '{$category_slug}'" );
+		if ( ! $has_term ) {
+			Daily_Bananas_Logger::log( "SKIPPED post {$post_id}: not in category '{$category_slug}'" );
 			return;
 		}
 
@@ -60,7 +94,15 @@ class Daily_Bananas_Cron_Handler {
 			return;
 		}
 
-		self::schedule_generation( $post->ID );
+		self::schedule_generation( $post_id );
+	}
+
+	/**
+	 * Whether the post is in the category configured in settings.
+	 */
+	private static function in_configured_category( int $post_id ): bool {
+		$category_slug = Daily_Bananas_Settings::get( 'category' );
+		return ! empty( $category_slug ) && has_term( $category_slug, 'category', $post_id );
 	}
 
 	/**
@@ -150,9 +192,8 @@ class Daily_Bananas_Cron_Handler {
 	 */
 	public static function render_meta_box( WP_Post $post ): void {
 		// Only show content for posts in the configured category
-		$category_slug = Daily_Bananas_Settings::get( 'category' );
-		if ( empty( $category_slug ) || ! has_term( $category_slug, 'category', $post->ID ) ) {
-			echo '<p class="description">This post is not in the <strong>' . esc_html( $category_slug ) . '</strong> category.</p>';
+		if ( ! self::in_configured_category( $post->ID ) ) {
+			echo '<p class="description">This post is not in the <strong>' . esc_html( Daily_Bananas_Settings::get( 'category' ) ) . '</strong> category.</p>';
 			return;
 		}
 
